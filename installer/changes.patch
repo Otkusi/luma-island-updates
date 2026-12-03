@@ -1,0 +1,481 @@
+diff --git a/electron/core.cjs b/electron/core.cjs
+index 5f19f68..8016593 100644
+--- a/electron/core.cjs
++++ b/electron/core.cjs
+@@ -1,6 +1,5 @@
+ const StudioModel = require('../renderer/studio-model.js');
+ const Constellation = require('../renderer/constellation-model.js');
+-const Diorama = require('../renderer/diorama.js');
+ const EdgeShapes = require('../renderer/edge-shapes.js');
+ const TextRecipes = require('../renderer/text-recipes.js');
+ const THEMES = {
+@@ -40,7 +39,6 @@ const DEFAULTS = {
+   adaptiveIslands:false,adaptiveMainGroup:'2',adaptiveGap:12,adaptiveGroupArt:'1',adaptiveGroupTrack:'2',adaptiveGroupClock:'3',adaptiveGroupVisualizer:'3',adaptiveGroupTimer:'3',adaptiveTrackContent:'auto',adaptiveShowArtist:true,
+   satellites:false,satellite1:'timer',satellite2:'clipboard',satellite3:'none',satelliteSize:44,satelliteDistance:30,satellitePeriod:48,satelliteDirection:'left',liveIcons:true,
+   ...Constellation.DEFAULTS, ...StudioModel.DEFAULTS, appearanceProfiles:[],
+-  dioramaEnabled:false, dioramaWorld:'alpine', dioramaSeed:4217, dioramaLight:'local', dioramaAmount:46, dioramaMotion:true,
+   drawnFrames:EdgeShapes.cleanFrames(null), drawnPeriod:6, textRecipes:[]
+ };
+ const RANGES = { waveAmplitude:[0,80], waveSpeed:[0.2,2.5], glowStrength:[0,60], opacity:[65,100], radius:[16,42], compactWidth:[280,520], expandedWidth:[460,760], scale:[75,150], topOffset:[0,220], horizontalOffset:[-1500,1500], duration:[140,1000], collapseDelay:[200,5000], historyLimit:[10,200], lyricsOffset:[-15,15], glassOpacity:[35,100], materialStrength:[0,100], textScale:[85,130], textSpacing:[-.3,1.2], compactHeight:[36,68], compactGap:[4,18], waveDensity:[.4,2.4],waveSmoothing:[0,95],waveSensitivity:[.25,3],waveMinActivity:[0,80],timerDefaultMinutes:[1,1440] };
+@@ -57,9 +55,7 @@ for(const key of ['adaptiveGroupArt','adaptiveGroupTrack','adaptiveGroupClock','
+ for(const key of ['satellite1','satellite2','satellite3'])ENUMS[key]=['none','timer','clock','art','track','lyrics','clipboard','ocr'];
+ Object.assign(RANGES,StudioModel.RANGES,Constellation.RANGES);
+ Object.assign(ENUMS,Constellation.ENUMS);
+-Object.assign(RANGES,{dioramaSeed:[1,999999],dioramaAmount:[10,80],drawnPeriod:[2,18]});
+-ENUMS.dioramaWorld=Diorama.WORLDS.map(([id])=>id);
+-ENUMS.dioramaLight=Diorama.LIGHTS.map(([id])=>id);
++RANGES.drawnPeriod=[2,18];
+ ENUMS.edgeType=EdgeShapes.KINDS.map(([id])=>id);
+ for(const [key,options] of Object.entries(StudioModel.CHOICES))ENUMS[key]=options.map(([value])=>value);
+ function compactOrder(value){return [...new Set(String(value||'').split(',').filter(key=>COMPACT_PARTS.includes(key)).concat(COMPACT_PARTS))].join(',');}
+@@ -87,7 +83,6 @@ function validateSettings(input, base=DEFAULTS) {
+   for(const [key,options] of Object.entries(ENUMS))if(!options.includes(result[key]))result[key]=DEFAULTS[key];
+   result.compactOrder=compactOrder(result.compactOrder);
+   if(Object.hasOwn(input||{},'constellationMap'))result.constellationMap=Constellation.clean(input.constellationMap);
+-  result.dioramaSeed=Math.round(result.dioramaSeed);
+   if(Object.hasOwn(input||{},'drawnFrames'))result.drawnFrames=EdgeShapes.cleanFrames(input.drawnFrames);
+   if(Object.hasOwn(input||{},'textRecipes'))result.textRecipes=TextRecipes.cleanRecipes(input.textRecipes);
+   if(['adaptiveGroupArt','adaptiveGroupTrack','adaptiveGroupClock','adaptiveGroupVisualizer','adaptiveGroupTimer'].every(k=>result[k]==='hidden'))result.adaptiveGroupTrack='2';
+diff --git a/package.json b/package.json
+index 9c14685..a1aa42f 100644
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "luma-island",
+   "productName": "Luma Island",
+-  "version": "1.8.1",
++  "version": "1.8.2",
+   "description": "Персональный музыкальный остров для Windows",
+   "main": "electron/main.cjs",
+   "author": "Luma Island",
+diff --git a/renderer/app.js b/renderer/app.js
+index 920600e..da1371e 100644
+--- a/renderer/app.js
++++ b/renderer/app.js
+@@ -15,7 +15,10 @@ async function previewApi(){
+   document.body.classList.add('preview');
+   const config=await (await fetch('/__preview')).json();
+   const listeners=new Map();const emit=(type,data)=>(listeners.get(type)||[]).forEach(fn=>fn(data));
+-  let state={...config.defaults,...JSON.parse(localStorage.getItem('luma-preview-settings')||'{}')};
++  const stored=JSON.parse(localStorage.getItem('luma-preview-settings')||'{}')||{};
++  let state={...config.defaults};
++  for(const key of Object.keys(state))if(Object.hasOwn(stored,key))state[key]=stored[key];
++  state.appearanceProfiles=StudioModel.normalizeProfiles(state.appearanceProfiles,StudioModel.profileSettings);
+   let previewTimer={status:'idle',remainingMs:0,totalMs:0,deadline:0};
+   let demo={available:true,title:'bye - slowed',artist:'Altare',album:'bye',source:'Spotify',sessionId:'spotify',playing:true,position:20,duration:205,artwork:'assets/reference-cover.jpg',canSeek:true,canNext:false,canPrevious:false,canPlay:true,receivedAt:Date.now(),sessions:[{id:'spotify',name:'Spotify'}]};
+   const atlas=TrackAtlasModel.createAtlas({
+@@ -129,7 +132,7 @@ function themeApply(){
+ }
+ function formatSetting(key,value){
+   if(key==='drawnPeriod')return value+' с';
+-  if(key==='dioramaAmount'||key==='constellationLight')return value+'%';
++  if(key==='constellationLight')return value+'%';
+   const units={waveAmplitude:' px',waveSpeed:'×',glowStrength:'%',opacity:'%',radius:' px',compactWidth:' px',expandedWidth:' px',scale:'%',topOffset:' px',horizontalOffset:' px',duration:' мс',collapseDelay:' мс',historyLimit:' шт.',glassOpacity:'%',materialStrength:'%',textScale:'%',textSpacing:' px',compactHeight:' px',compactGap:' px',waveDensity:'×',waveSensitivity:'×',waveSmoothing:'%',waveMinActivity:'%',liquidRefraction:' px',liquidThickness:' px',liquidBlur:' px',liquidTint:'%'};
+   const extra={edgePixelSize:' px',edgeElasticity:'%',textureStrength:'%',textureScale:'%',textureAngle:'°',reactionStrength:'%',layeredTopBlur:' px',layeredBottomBlur:' px',layeredTopTint:'%',layeredBottomTint:'%',layeredBlend:'%',fluidSpeed:'×',fluidViscosity:'%',fluidMix:'%',ceramicGloss:'%',ceramicPearl:'%',satinSoftness:'%',satinAngle:'°',adaptiveGap:' px',satelliteSize:' px',satelliteDistance:' px',satellitePeriod:' с',tintAngle:'°',tintAmount:'%',artworkAccentMix:'%',closeDuration:' мс',tabDuration:' мс',buttonMotionAmount:'%',visualizerTempo:'%'};return value+(units[key]||extra[key]||'');
+ }
+@@ -265,7 +268,6 @@ function tick(force=false){
+   renderStudioClocks();
+   if(isOpen && tab==='home')FocusRoutines.tick();
+   TrackAtlasView.tick();
+-  atelierClockTick();
+   const pos=position();
+   $$('.elapsed').forEach(el=>el.textContent=time(pos));$$('.remaining').forEach(el=>el.textContent='−'+time((media.duration||0)-pos));
+   if(!seekDragging)$$('.seek').forEach(el=>{el.value=pos;el.style.setProperty('--progress',(media.duration?pos/media.duration*100:0)+'%');});
+@@ -397,7 +399,7 @@ function draw(now){
+   const signature=JSON.stringify(rect);
+   if(signature!==lastReportedRect&&now-lastPointer>32){lastPointer=now;lastReportedRect=signature;api?.pointer(rect);}
+   const key=[settings.theme,settings.customAccent,settings.opacity,settings.radius,settings.glow,settings.glowStrength,settings.waves,settings.reducedMotion,settings.waveAmplitude,settings.islandMaterial,settings.materialStrength,settings.glassOpacity,settings.liquidRefraction,settings.liquidThickness,settings.liquidBlur,settings.liquidTint,settings.liquidBackdrop,settings.liquidMotion,settings.liquidFollowPointer,settings.edgeType,settings.edgeMotion,settings.edgePixelSize,settings.edgeElasticity,settings.contourCurve,settings.indicatorSource,settings.materialTexture,settings.textureStrength,settings.textureScale,settings.textureAngle,settings.stateReactions,settings.reactionStrength,surfaceState(now).kind,dpr].join('|');
+-  const animated=surfaceEffectsAnimating(now)||drawnAnimating()||dioramaAnimating()||ConstellationView.animated()||liquidAnimating()||liquidLightMoving()||liquidMorphAnimating(now),widgetsAnimated=compositionAnimating();
++  const animated=surfaceEffectsAnimating(now)||drawnAnimating()||ConstellationView.animated()||liquidAnimating()||liquidLightMoving()||liquidMorphAnimating(now),widgetsAnimated=compositionAnimating();
+   if(!animated&&!surfaceDirty&&staticSurfaceKey===key){if(widgetsAnimated){lastFrame=now;paintComposition(now);}if(widgetsAnimated||now<morphUntil)nextSurfaceFrame(1000/fps-4);return;}
+   lastFrame=now;surfaceDirty=false;staticSurfaceKey=key;
+   // Round allocation to physical pixels and clear the entire backing store,
+@@ -432,7 +434,6 @@ function draw(now){
+   if(shaderMaterial())paintLiquid({w,h,ch,r,profile,now,elapsed,accent,theme:t,...compositionSurfaceOffset()});
+   else materialFill(w,h,t,accent);
+   paintStudioTint(ctx,w,h,ch);
+-  paintDiorama(w,ch,now,elapsed);
+   ConstellationView.paint(ctx,w,ch,now);
+   paintSurfaceTexture(w,ch);
+   paintStateReaction(w,h,ch,effectState,accent);
+diff --git a/renderer/atelier.css b/renderer/atelier.css
+index 918cd8e..d229fe8 100644
+--- a/renderer/atelier.css
++++ b/renderer/atelier.css
+@@ -1,11 +1,9 @@
+-#diorama-preview, #drawn-board {
++#drawn-board {
+   display: block;
+   width: 100%;
+   border-radius: 10px;
+   background: var(--surface);
+ }
+-#diorama-preview { height: auto; margin-bottom: 5px; }
+-#diorama-roll { margin: 8px 0 2px; }
+ #drawn-section { margin: 6px 0 12px; padding: 10px; border: 1px solid var(--surface); border-radius: 12px; }
+ .drawn-frames, .drawn-timeline, .bench-tools, .bench-row {
+   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+diff --git a/renderer/atelier.js b/renderer/atelier.js
+index 9bde312..acce214 100644
+--- a/renderer/atelier.js
++++ b/renderer/atelier.js
+@@ -1,68 +1,15 @@
+ 'use strict';
+ 
+-let dioramaLighting, dioramaMinute = '', dioramaLook = 0, dioramaTarget = 0, dioramaPointerInside = false;
+-let dioramaPreviewKey = '', dioramaInView = false, contourInView = false;
++let contourInView = false;
+ let drawnFrame = 0, drawnPoint = 3, drawnCursor = 0, drawnPlaying = false, drawnStarted = 0;
+ let drawnStroke = null, drawnUndo = [], drawnBoardKey = '';
+ 
+ function buildAtelierSettings() {
+-  const world = addStudioSection('materials', 'diorama', 'Диорама', 'mountains', $('#liquid-controls'));
+-  const preview = document.createElement('canvas');
+-  preview.id = 'diorama-preview'; preview.width = 740; preview.height = 185;
+-  preview.setAttribute('role','img');
+-  world.append(preview);
+-  makeSetting('diorama','dioramaEnabled','Показывать внутри острова','checkbox');
+-  makeSetting('diorama','dioramaWorld','Пейзаж','select',{choices:Diorama.WORLDS});
+-  makeSetting('diorama','dioramaLight','Свет','select',{choices:Diorama.LIGHTS});
+-  makeSetting('diorama','dioramaAmount','Видимость пейзажа','range',{min:10,max:80});
+-  makeSetting('diorama','dioramaMotion','Движение и параллакс','checkbox');
+-  const roll = document.createElement('button');
+-  roll.id='diorama-roll';roll.className='pill-button';roll.append(icon('dice-three'),'Другой пейзаж');
+-  roll.onclick=()=>{
+-    const offset=1+crypto.getRandomValues(new Uint32Array(1))[0]%999998;
+-    patchSettings({dioramaSeed:1+(settings.dioramaSeed-1+offset)%999999});
+-  };
+-  world.append(roll);
+   const drawn = addStudioSection('waves','drawn','Мастерская контура','pencil-line',$('#setting-edgeType').closest('.setting-row'));
+   drawn.parentElement.id='drawn-section';
+   drawn.append($('#drawn-editor-template').content.cloneNode(true));
+   makeSetting('drawn','drawnPeriod','Длительность цикла','range',{min:2,max:18,step:1});
+ }
+-function refreshDioramaLight() {
+-  const date = new Date();
+-  const key = settings.dioramaLight === 'local' ? 'local/'+date.getHours()+'/'+Math.floor(date.getMinutes()/15) : settings.dioramaLight;
+-  if (key === dioramaMinute) return false;
+-  dioramaMinute = key; dioramaLighting = Diorama.lightAt(settings.dioramaLight,date);
+-  return true;
+-}
+-function paintDioramaPreview() {
+-  if (!dioramaInView || !dioramaLighting) return;
+-  const preview=$('#diorama-preview');
+-  const key=[settings.dioramaWorld,settings.dioramaSeed,dioramaLighting.key].join('/');
+-  if(dioramaPreviewKey===key)return;
+-  dioramaPreviewKey=key;
+-  preview.setAttribute('aria-label',Diorama.WORLDS.find(([id])=>id===settings.dioramaWorld)?.[1]||'Пейзаж');
+-  Diorama.render(preview.getContext('2d'),preview.width,preview.height,{
+-    world:settings.dioramaWorld,seed:settings.dioramaSeed,lighting:dioramaLighting,pan:0,alpha:1,
+-  });
+-}
+-function dioramaAnimating() {
+-  return settings.dioramaEnabled && settings.dioramaMotion && !settings.reducedMotion && settings.resourceMode !== 'eco';
+-}
+-function paintDiorama(w,h,now,elapsed) {
+-  if(!settings.dioramaEnabled || !dioramaLighting)return;
+-  let pan=0;
+-  if(dioramaAnimating()){
+-    const drift=Math.sin(now/11700+settings.dioramaSeed%13)*.56;
+-    const target=dioramaPointerInside?dioramaTarget*.78+drift*.24:drift;
+-    dioramaLook+=(target-dioramaLook)*(1-Math.exp(-elapsed/240));
+-    pan=Math.round(dioramaLook*200)/200;
+-  }
+-  // A single composite preserves the material underneath. Leave enough of the
+-  // theme showing behind controls, particularly on the light Pearl surface.
+-  const coverage=settings.dioramaAmount/100 * (settings.theme==='pearl'?.65:.83);
+-  Diorama.render(ctx,w,h,{world:settings.dioramaWorld,seed:settings.dioramaSeed,lighting:dioramaLighting,pan,alpha:coverage});
+-}
+ function drawnEditing() {
+   return contourInView && isOpen && tab==='settings' && settingsTab==='waves' && settings.waves && settings.edgeType==='drawn';
+ }
+@@ -199,7 +146,6 @@ function wireDrawnBoard() {
+   return ()=>end(false);
+ }
+ function applyAtelierSettings() {
+-  refreshDioramaLight();paintDioramaPreview();
+   $('#drawn-section').hidden=!(settings.waves&&settings.edgeType==='drawn');
+   if(settings.reducedMotion||settings.resourceMode==='eco'||$('#drawn-section').hidden)stopDrawn();
+   if(drawnUndo.length && drawnUndo.at(-1).after!==JSON.stringify(settings.drawnFrames))drawnUndo=[];
+@@ -210,25 +156,11 @@ function wireAtelier() {
+   const cancelStroke=wireDrawnBoard();
+   const observer=new IntersectionObserver(entries=>{
+     for(const entry of entries){
+-      if(entry.target.id==='diorama-preview'){
+-        dioramaInView=entry.isIntersecting;
+-        if(dioramaInView)paintDioramaPreview();
+-      }else{
+-        if(!entry.isIntersecting){stopDrawn();cancelStroke();}
+-        contourInView=entry.isIntersecting;
+-        if(contourInView)paintDrawnEditor(performance.now());
+-        markSurfaceDirty();
+-      }
++      if(!entry.isIntersecting){stopDrawn();cancelStroke();}
++      contourInView=entry.isIntersecting;
++      if(contourInView)paintDrawnEditor(performance.now());
++      markSurfaceDirty();
+     }
+   });
+-  observer.observe($('#drawn-board'));observer.observe($('#diorama-preview'));
+-  root.addEventListener('pointermove',event=>{
+-    if(!dioramaAnimating())return;
+-    const box=root.getBoundingClientRect();
+-    dioramaPointerInside=true;dioramaTarget=EdgeShapes.clamp((event.clientX-box.left)/Math.max(1,box.width)*2-1,-1,1);
+-  },{passive:true});
+-  root.addEventListener('pointerleave',()=>{dioramaPointerInside=false;});
+-}
+-function atelierClockTick() {
+-  if((settings.dioramaEnabled||dioramaInView)&&refreshDioramaLight()){paintDioramaPreview();markSurfaceDirty();}
++  observer.observe($('#drawn-board'));
+ }
+diff --git a/renderer/constellations.js b/renderer/constellations.js
+index fb72f97..a63a60c 100644
+--- a/renderer/constellations.js
++++ b/renderer/constellations.js
+@@ -245,7 +245,7 @@ const ConstellationView = (() => {
+     };
+   }
+   function build(){
+-    host=addStudioSection('materials','constellation','Атлас созвездий','shooting-star',$('#diorama-settings')?.parentElement);
++    host=addStudioSection('materials','constellation','Атлас созвездий','shooting-star',$('#liquid-controls'));
+     makeSetting('constellation','constellationEnabled','Созвездие внутри острова','checkbox');
+     host.insertAdjacentHTML('beforeend',[
+       '<div class="star-tools"><label for="constellation-preset">Рисунок</label><select id="constellation-preset"><option value="dipper">Большой Ковш</option><option value="swan">Лебедь</option><option value="kite">Воздушный змей</option></select><button type="button" class="text-button" id="constellation-apply">Применить</button></div>',
+diff --git a/renderer/defaults.json b/renderer/defaults.json
+index 51ceed0..922c329 100644
+--- a/renderer/defaults.json
++++ b/renderer/defaults.json
+@@ -233,12 +233,6 @@
+   "homeAction2": "none",
+   "homeAction3": "none",
+   "appearanceProfiles": [],
+-  "dioramaEnabled": false,
+-  "dioramaWorld": "alpine",
+-  "dioramaSeed": 4217,
+-  "dioramaLight": "local",
+-  "dioramaAmount": 46,
+-  "dioramaMotion": true,
+   "drawnFrames": [
+     [
+       10,
+diff --git a/renderer/diorama.js b/renderer/diorama.js
+deleted file mode 100644
+index ddfdfc8..0000000
+--- a/renderer/diorama.js
++++ /dev/null
+@@ -1,189 +0,0 @@
+-(function (scope) {
+-  'use strict';
+-  const WORLDS = [['alpine', 'Альпийское озеро'], ['harbor', 'Северный маяк'], ['orbit', 'Орбитальная станция']];
+-  const LIGHTS = [['local', 'По времени компьютера'], ['dawn', 'Рассвет'], ['day', 'День'], ['dusk', 'Сумерки'], ['night', 'Ночь']];
+-  // Zenith, horizon, distant ridge, middle ridge, foreground, light.
+-  const palettes = {
+-    night: ['#10162f','#525b90','#515786','#343e68','#172a44','#f2e3b7'],
+-    dawn: ['#705880','#fac3a0','#b48293','#88677f','#49445f','#fff0bf'],
+-    day: ['#3383ae','#d3ece5','#83aba9','#53898c','#27566b','#fff0c5'],
+-    dusk: ['#3c426d','#e29b92','#aa7894','#765e80','#414468','#ffe3a5'],
+-  };
+-  const W = 768;
+-  const clamp = (n, a = 0, b = 1) => Math.max(a, Math.min(b, n));
+-  function random(seed) {
+-    let state = seed >>> 0;
+-    return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
+-  }
+-  function mix(a, b, t) {
+-    const sum = [1,3,5].map(i => Math.round(parseInt(a.slice(i,i+2),16)*(1-t)+parseInt(b.slice(i,i+2),16)*t));
+-    return '#' + sum.map(n => n.toString(16).padStart(2,'0')).join('');
+-  }
+-  function lightAt(mode, date = new Date()) {
+-    let from = mode, to = mode, t = 0;
+-    if (!Object.hasOwn(palettes, mode)) {
+-      const hour = Math.floor((date.getHours()*60 + date.getMinutes())/15)/4;
+-      const anchors = [[0,'night'],[4,'night'],[6.5,'dawn'],[10,'day'],[15,'day'],[18.5,'dusk'],[22,'night'],[24,'night']];
+-      const i = anchors.findIndex((a, i) => i > 0 && a[0] > hour);
+-      const a = anchors[i-1], b = anchors[i];
+-      from = a[1]; to = b[1]; t = (hour-a[0])/(b[0]-a[0]);
+-    }
+-    const darkness = {night:1, dawn:.18, day:0, dusk:.42};
+-    return {key: from===to?from:[from,to,t].join('/'), night: darkness[from]*(1-t)+darkness[to]*t,
+-      colors: palettes[from].map((color,i)=>mix(color,palettes[to][i],t))};
+-  }
+-  function layer(h) {
+-    const canvas = document.createElement('canvas');
+-    canvas.width = W; canvas.height = h;
+-    return canvas.getContext('2d');
+-  }
+-  function polygon(c, points, fill) {
+-    c.fillStyle = fill; c.beginPath(); c.moveTo(...points[0]);
+-    for (let i=1;i<points.length;i++) c.lineTo(...points[i]);
+-    c.closePath(); c.fill();
+-  }
+-  function ellipse(c,x,y,rx,ry,fill,angle=0) {
+-    c.beginPath(); c.ellipse(x,y,rx,ry,angle,0,2*Math.PI); c.fillStyle=fill; c.fill();
+-  }
+-  function gradient(c, y, bottom, a, b) {
+-    const g=c.createLinearGradient(0,y,0,bottom); g.addColorStop(0,a);g.addColorStop(1,b);return g;
+-  }
+-  function sky(c,h,p,r,space) {
+-    const [top,glow,,,dark,lamp]=p.colors;
+-    c.fillStyle=gradient(c,0,h,space?mix(top,'#0d1531',.66):top,space?mix(glow,dark,.6):glow);
+-    c.fillRect(0,0,W,h);
+-    const x=W*(.54+r()*.27),y=h*(.18+r()*.17);
+-    const radius=h*(space?.26:.072), haze=c.createRadialGradient(x,y,0,x,y,radius*(space?2:6));
+-    haze.addColorStop(0,lamp+'65');haze.addColorStop(1,lamp+'00');
+-    c.fillStyle=haze;c.fillRect(0,0,W,h);
+-    const starAlpha=space?.85:p.night;
+-    for(let i=0;i<124;i++){
+-      const sx=r()*W,sy=r()*h*.8,alpha=.18+.72*r(),size=(.35+.9*r())*(h<150?.7:1);
+-      c.globalAlpha=starAlpha*alpha;ellipse(c,sx,sy,size,size,'#f7f4e8');
+-    }
+-    c.globalAlpha=1;
+-    if(space){
+-      c.save();c.translate(x,y);c.rotate(-.24);
+-      c.strokeStyle=mix(lamp,glow,.35);c.lineWidth=Math.max(1,radius*.105);
+-      c.beginPath();c.ellipse(0,0,radius*1.85,radius*.33,0,0,Math.PI*2);c.stroke();
+-      const planet=c.createLinearGradient(-radius,-radius,radius*.6,radius);
+-      planet.addColorStop(0,mix(lamp,glow,.27));planet.addColorStop(.58,mix(glow,top,.42));planet.addColorStop(1,dark);
+-      ellipse(c,0,0,radius,radius,planet);
+-      c.save();c.clip();c.globalAlpha=.22;
+-      for(let i=0;i<8;i++){c.fillStyle=i%2?lamp:dark;c.fillRect(-radius,(r()*2-1)*radius,radius*2,radius*(.02+.1*r()));}
+-      c.restore();c.strokeStyle=mix(lamp,glow,.18);c.beginPath();c.ellipse(0,0,radius*1.85,radius*.33,0,0,Math.PI);c.stroke();c.restore();
+-    }else{
+-      ellipse(c,x,y,radius,radius,lamp);
+-      if(p.night>.48){
+-        c.save(); c.globalAlpha=(p.night-.48)/.52*.9;ellipse(c,x+radius*.45,y-radius*.23,radius*.87,radius*.87,mix(top,glow,y/h));c.restore();
+-      }
+-      for(let i=0;i<6;i++){
+-        const cx=r()*W,cy=h*(.19+r()*.33),width=25+r()*57;
+-        c.globalAlpha=.07+r()*.07;
+-        ellipse(c,cx,cy,width,h*(.004+r()*.006),lamp);
+-      }
+-      c.globalAlpha=1;
+-    }
+-  }
+-  function ridge(c,h,r,y,relief,steps,color,facets) {
+-    const points=[];
+-    for(let i=0;i<=steps;i++)points.push([W*i/steps,h*(y-relief*(.26+.74*r()))]);
+-    polygon(c,[...points,[W,h],[0,h]],color);
+-    if(facets)for(let i=1;i<steps;i++){
+-      const a=points[i-1],b=points[i],d=points[i+1];
+-      if(b[1] < Math.min(a[1],d[1]))polygon(c,[b,[b[0]+(d[0]-b[0])*.8,b[1]+(d[1]-b[1])*.8],[b[0]+(d[0]-b[0])*.24,b[1]+h*.072]],facets);
+-    }
+-    return points;
+-  }
+-  function pine(c,x,y,s,color) {
+-    polygon(c,[[x,y-s],[x+s*.15,y-s*.59],[x+s*.08,y-s*.61],[x+s*.25,y-s*.27],
+-      [x+s*.16,y-s*.3],[x+s*.34,y],[x-s*.34,y],[x-s*.16,y-s*.3],[x-s*.25,y-s*.27],[x-s*.08,y-s*.61],[x-s*.15,y-s*.59]],color);
+-  }
+-  function landscape(layers,h,p,r,world) {
+-    const [,horizon,far,mid,front,light]=p.colors;
+-    const [,distance,center,near]=layers;
+-    if(world==='orbit'){
+-      ridge(distance,h,r,.86,.19,17,far,mix(far,light,.22));
+-      ridge(center,h,r,.94,.19,12,mid);
+-      const base=h*.86, x=W*(.14+r()*.24),s=h*.17;
+-      center.fillStyle=front;center.fillRect(x-s*.31,base-s*.52,s*.62,s*.55);
+-      center.beginPath();center.arc(x,base-s*.52,s*.32,Math.PI,Math.PI*2);center.fill();
+-      center.strokeStyle=mix(front,light,.55);center.lineWidth=1;center.stroke();
+-      center.fillStyle=light;center.fillRect(x+s*.07,base-s*.69,s*.035,s*.23);
+-      center.fillStyle=front;center.fillRect(x+s*.45,base-s*.8,s*.018,s*.83);
+-      ellipse(center,x+s*.46,base-s*.8,1.3,1.3,light);
+-      ridge(near,h,r,1.04,.17,13,front);
+-      return;
+-    }
+-    const alpine=world==='alpine';
+-    ridge(distance,h,r,alpine?.81:.70,alpine?.43:.14,alpine?18:28,far,alpine?mix(far,light,.42):null);
+-    ridge(center,h,r,.79,alpine?.20:.095,alpine?16:27,mid);
+-    const water=h*(alpine?.76:.72);
+-    center.fillStyle=gradient(center,water,h,mix(horizon,mid,.35),mix(mid,front,.58));center.fillRect(0,water,W,h-water);
+-    for(let i=0;i<78;i++){
+-      const x=r()*W,y=water+Math.pow(r(),1.5)*(h-water),len=2+r()*27;
+-      center.globalAlpha=.12+r()*.26;center.fillStyle=i%4?light:mid;center.fillRect(x,y,len,Math.max(.65,h*.003));
+-    }
+-    center.globalAlpha=1;
+-    if(alpine){
+-      const shore=ridge(near,h,r,1.04,.13,20,front);
+-      for(let i=0;i<90;i++){
+-        const x=r()*W, at=x/W*(shore.length-1),n=Math.floor(at),frac=at-n;
+-        const ground=shore[n][1]*(1-frac)+shore[n+1][1]*frac;
+-        pine(near,x,ground+1,h*(.026+.13*r()*(.4+.6*Math.abs(2*x/W-1))),front);
+-      }
+-    }else{
+-      const x=W*(.15+.26*r()),y=h*.79,s=h*(.27+.04*r());
+-      polygon(near,[[0,h*.93],[x-s*.8,y+.04*s],[x,y],[x+s*.8,y+s*.28],[W*.67,h],[0,h]],front);
+-      polygon(near,[[x-s*.12,y],[x-s*.073,y-s*.8],[x+s*.073,y-s*.8],[x+s*.12,y]],mix(light,mid,.38));
+-      polygon(near,[[x-s*.10,y-s*.29],[x-s*.091,y-s*.43],[x+s*.091,y-s*.43],[x+s*.10,y-s*.29]],mid);
+-      near.fillStyle=mix(light,'#fff7d1',.5);near.fillRect(x-s*.082,y-s*.92,s*.164,s*.12);
+-      polygon(near,[[x-s*.14,y-s*.92],[x,y-s*1.055],[x+s*.14,y-s*.92]],front);
+-      const beam=near.createLinearGradient(x,0,x+W*.24,0);beam.addColorStop(0,light+'45');beam.addColorStop(1,light+'00');
+-      polygon(near,[[x+s*.08,y-s*.88],[x+W*.24,y-s*1.09],[x+W*.24,y-s*.72]],beam);
+-      const sx=W*(.62+.18*r()),sy=h*.84;
+-      polygon(center,[[sx,sy],[sx,sy-h*.12],[sx-h*.07,sy]],mix(light,mid,.22));
+-      polygon(center,[[sx-h*.09,sy+1],[sx+h*.055,sy+1],[sx+h*.035,sy+h*.012],[sx-h*.065,sy+h*.012]],front);
+-    }
+-  }
+-  function create(world,seed,lighting,compact) {
+-    const h=compact?100:320, r=random(seed+({alpine:33,harbor:16823,orbit:29633}[world]||0));
+-    const layers=Array.from({length:4},()=>layer(h));
+-    sky(layers[0],h,lighting,r,world==='orbit');
+-    landscape(layers,h,lighting,r,world);
+-    return {height:h,layers:layers.map(c=>c.canvas)};
+-  }
+-  let cacheKey='', views=new Map(), transition;
+-  function compose(compact,world,seed,lighting,pan) {
+-    if(!views.has(compact))views.set(compact,create(world,seed,lighting,compact));
+-    const view=views.get(compact), board=view.layers;
+-    // Composite all layers offscreen before applying opacity. The light palette
+-    // stays readable and the island's antialiased silhouette keeps its alpha.
+-    view.frame??=layer(view.height);
+-    if(view.lastPan!==pan){
+-      view.lastPan=pan;const frame=view.frame;
+-      for(let i=0;i<board.length;i++){
+-        const margin=2+i*3;
+-        frame.drawImage(board[i],-margin+pan*margin,0,W+margin*2,view.height);
+-      }
+-    }
+-    return view.frame.canvas;
+-  }
+-  function render(context,width,height,{world,seed,lighting,pan,alpha}) {
+-    if(width<1||height<1)return;
+-    const key=[world,seed,lighting.key].join('/');
+-    if(key!==cacheKey){cacheKey=key;views.clear();}
+-    const mix=clamp((height/width-.15)/.23);
+-    let image;
+-    if(mix===0 || mix===1)image=compose(!mix,world,seed,lighting,pan);
+-    else{
+-      transition??=layer(210);
+-      transition.globalAlpha=1;transition.drawImage(compose(true,world,seed,lighting,pan),0,0,W,210);
+-      transition.globalAlpha=mix;transition.drawImage(compose(false,world,seed,lighting,pan),0,0,W,210);
+-      image=transition.canvas;
+-    }
+-    context.save();context.globalAlpha=alpha;context.drawImage(image,0,0,width,height);context.restore();
+-  }
+-  const api={WORLDS,LIGHTS,random,lightAt,render};
+-  if(typeof module!=='undefined'&&module.exports)module.exports=api;else scope.Diorama=api;
+-})(globalThis);
+diff --git a/renderer/index.html b/renderer/index.html
+index 9303c61..2b35ab0 100644
+--- a/renderer/index.html
++++ b/renderer/index.html
+@@ -161,7 +161,6 @@
+     <div class="bench-tools"><button id="drawn-duplicate" class="text-button">Скопировать в следующий кадр</button><button id="drawn-undo" class="text-button">Отменить правку</button></div>
+     <div class="drawn-timeline"><button id="drawn-play" class="pill-button" aria-pressed="false">Смотреть цикл</button><input id="drawn-scrub" type="range" min="0" max="100" value="0" aria-label="Положение в цикле"></div>
+   </template>
+-  <script src="diorama.js"></script>
+   <script src="text-recipes.js"></script>
+   <script src="atelier.js"></script>
+   <script src="text-bench.js"></script>
+diff --git a/renderer/studio-model.js b/renderer/studio-model.js
+index 2b32b97..1010f22 100644
+--- a/renderer/studio-model.js
++++ b/renderer/studio-model.js
+@@ -61,7 +61,7 @@
+     'satellites', 'satellite1', 'satellite2', 'satellite3', 'satelliteSize', 'satelliteDistance',
+     'satellitePeriod', 'satelliteDirection', 'liveIcons', ...Object.keys(DEFAULTS),
+     'constellationEnabled', 'constellationMap', 'constellationLight', 'constellationStyle', 'constellationMotion',
+-    'dioramaEnabled', 'dioramaWorld', 'dioramaSeed', 'dioramaLight', 'dioramaAmount', 'dioramaMotion', 'drawnFrames', 'drawnPeriod',
++    'drawnFrames', 'drawnPeriod',
+   ];
+ 
+   function profileName(value) {

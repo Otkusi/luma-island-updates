@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$setup = (Resolve-Path 'output/Luma-Island-Setup-1.8.1-x64.exe').Path
+$setup = (Resolve-Path 'output/Luma-Island-Setup-1.8.2-x64.exe').Path
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Luma Island'
 $exe = Join-Path $app 'Luma Island.exe'
 $settingsDir = Join-Path $env:APPDATA 'Luma Island'
@@ -10,7 +10,7 @@ $startShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Luma Isla
 $record = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{4F636D6D-0D2C-47D9-86FC-3C2914CCB8AB}_is1'
 if ((Test-Path $app) -or (Test-Path $settingsDir) -or (Test-Path $desktopShortcut) -or (Test-Path $startShortcut)) { throw 'This smoke test requires a fresh Windows user.' }
 New-Item $settingsDir -ItemType Directory | Out-Null
-Set-Content $settings '{"updateCheckOnLaunch":false, "startAtLogin":false}' -Encoding utf8NoBOM
+Set-Content $settings '{"updateCheckOnLaunch":false, "startAtLogin":false, "theme":"sage", "dioramaEnabled":true, "dioramaWorld":"alpine"}' -Encoding utf8NoBOM
 $settingsHash = (Get-FileHash $settings).Hash
 function Invoke-Setup($program) {
     $process = Start-Process -FilePath $program -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
@@ -21,10 +21,17 @@ function Test-Shortcut($file) {
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($file)
     if (($shortcut.TargetPath -ne $exe) -or ($shortcut.WorkingDirectory -ne $app)) { throw "Incorrect shortcut target: $file" }
 }
+$previous = Join-Path $env:TEMP 'Luma-Island-Setup-1.8.1-x64.exe'
+& curl.exe -fLsS --retry 3 'https://github.com/Otkusi/luma-island-updates/releases/download/v1.8.1/Luma-Island-Setup-1.8.1-x64.exe' -o $previous
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash $previous).Hash -ne '54ce328e3dfad0d8df41624096f00c90f9a5708b9eb93df18d380bcdc6210193') { throw 'Previous installer verification failed' }
+Invoke-Setup $previous
+Test-Shortcut $desktopShortcut
+if ((Get-ItemProperty $record).DisplayVersion -ne '1.8.1') { throw 'Original installation missing' }
 Invoke-Setup $setup
+if ((Get-Item $exe).VersionInfo.FileVersion -ne '1.8.2') { throw 'Desktop executable version mismatch' }
 Test-Shortcut $desktopShortcut
 Test-Shortcut $startShortcut
-if ((Get-ItemProperty $record).DisplayVersion -ne '1.8.1') { throw 'Missing installed app registration' }
+if ((Get-ItemProperty $record).DisplayVersion -ne '1.8.2') { throw 'Missing installed app registration' }
 $payload = (Resolve-Path 'payload').Path
 $files = @(Get-ChildItem $payload -Recurse -File)
 foreach ($file in $files) {

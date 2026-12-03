@@ -1,4 +1,4 @@
-name: Build and verify Windows installer
+name: Build and verify Luma Island 1.8.2
 on: workflow_dispatch
 permissions:
   contents: write
@@ -10,22 +10,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build installer from the verified release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build installer and verify profile migration
         shell: pwsh
         run: ./installer/build.ps1
-      - name: Install, open the desktop shortcut, reinstall, and uninstall
+      - name: Upgrade from 1.8.1, open island, reinstall, and uninstall
         shell: pwsh
         run: ./installer/check.ps1
-      - name: Attach the tested installer to v1.8.1
+      - name: Publish tested installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $setup = Get-Item ./installer/output/Luma-Island-Setup-1.8.1-x64.exe
+          $setup = Get-Item ./installer/output/Luma-Island-Setup-1.8.2-x64.exe
           $hash = (Get-FileHash $setup.FullName).Hash.ToLowerInvariant()
-          gh release upload v1.8.1 $setup.FullName --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
-          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.8.1" | ConvertFrom-Json
+          # Keep releases/latest on the release carrying the signed in-app feed.
+          gh release create v1.8.2 $setup.FullName --title 'Luma Island 1.8.2' --target $env:GITHUB_SHA --latest=false --notes-file ./installer/release-notes.md --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.8.2" | ConvertFrom-Json
           $asset = $release.assets | Where-Object name -eq $setup.Name
           if ($asset.digest -ne "sha256:$hash" -or $asset.size -ne $setup.Length) { throw 'Released file failed verification.' }
           Write-Host "$($asset.browser_download_url) SHA-256 $hash"
